@@ -1,0 +1,894 @@
+if _G.veavarstop then _G.veavarstop() end
+
+local plrs = cloneref(game:GetService("Players"))
+local rs = cloneref(game:GetService("RunService"))
+local ws = cloneref(game:GetService("Workspace"))
+local rep = cloneref(game:GetService("ReplicatedStorage"))
+local hs = cloneref(game:GetService("HttpService"))
+local ts = cloneref(game:GetService("TweenService"))
+local uis = cloneref(game:GetService("UserInputService"))
+
+local lp = plrs.LocalPlayer
+local up = Vector3.yAxis
+
+local cfg = {
+	goalLine = true,
+	showYellowLines = true,
+	homeTeamName = "Home",
+	awayTeamName = "Away",
+	showScoreboard = true,
+	lockScoreboard = false,
+	syncGameScore = true,
+}
+
+local cons, bls = {}, {}
+local chr, hrp, hum, ico
+local near, isb, owner, lastTouchName
+
+local function oops(e)
+	warn("var error: " .. string.gsub(tostring(e), "^.-:%d+: ", ""))
+end
+
+local function rnd()
+	return string.lower(string.sub((string.gsub(hs:GenerateGUID(false), "-", "")), 1, math.random(6, 12)))
+end
+
+do
+	local f = "veaicon.png"
+	if isfile and writefile and getcustomasset then
+		if not isfile(f) then
+			local ok, res = pcall(game.HttpGet, game, "https://files.catbox.moe/rzclsk.png")
+			if ok then writefile(f, res) else oops(res) end
+		end
+		if isfile(f) then
+			pcall(function() ico = getcustomasset(f) end)
+		end
+	end
+end
+
+do
+	local tsz, traps = Vector3.new(2.5, 2.5, 2.5), {}
+	local gid = "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$"
+
+	local function fake(o)
+		for k in pairs(traps) do
+			if o:GetAttribute(k) ~= nil then return true end
+		end
+		return false
+	end
+
+	isb = function(o)
+		return o and o.Parent ~= nil and o.Size == tsz and not o.Anchored and o:FindFirstChild("Owner") ~= nil and not fake(o)
+	end
+
+	local function addb(o)
+		if o.Name ~= "TPS" or not o:IsA("BasePart") then return end
+		for k, v in pairs(o:GetAttributes()) do
+			if type(v) == "string" and string.match(k, gid) and string.match(v, gid) then
+				traps[k] = true
+			end
+		end
+		bls[o] = true
+	end
+
+	local function watch(o)
+		addb(o)
+		if not (o:IsA("Folder") or o:IsA("Model")) or o:FindFirstChildOfClass("Humanoid") then return end
+		for _, c in ipairs(o:GetChildren()) do addb(c) end
+		cons[#cons + 1] = o.ChildAdded:Connect(addb)
+	end
+
+	for _, o in ipairs(ws:GetChildren()) do watch(o) end
+	cons[#cons + 1] = ws.ChildAdded:Connect(watch)
+
+	local nat, nb = 0, nil
+	near = function()
+		local now = os.clock()
+		if nb and now - nat < 0.08 and nb.Parent and not nb.Anchored then return nb end
+		nb, nat = nil, now
+		local refPos = hrp and hrp.Position or (ws.CurrentCamera and ws.CurrentCamera.CFrame.Position) or Vector3.zero
+		local best = math.huge
+		for b in pairs(bls) do
+			if not b.Parent then
+				bls[b] = nil
+			elseif isb(b) then
+				local d = (b.Position - refPos).Magnitude
+				if d < best then nb, best = b, d end
+			end
+		end
+		return nb
+	end
+
+	owner = function(b)
+		local o = b and b:FindFirstChild("Owner")
+		return o and o.Value
+	end
+
+	lastTouchName = function(b)
+		local o = owner(b)
+		if typeof(o) == "Instance" and o:IsA("Player") then
+			return o.Name, o
+		elseif type(o) == "string" and o ~= "" then
+			local p = plrs:FindFirstChild(o)
+			return o, p
+		end
+		return nil, nil
+	end
+end
+
+local gl = {}
+do
+	local at, done, list, map = -9, false, nil, nil
+	local op, rp = OverlapParams.new(), RaycastParams.new()
+	op.FilterType, op.MaxParts = Enum.RaycastFilterType.Exclude, 300
+	rp.FilterType, rp.RespectCanCollide = Enum.RaycastFilterType.Exclude, true
+
+	local visuals = {}
+
+	local function clearVisuals()
+		for _, v in ipairs(visuals) do
+			if v and v.Parent then v:Destroy() end
+		end
+		table.clear(visuals)
+	end
+
+	local function aabb(p)
+		local cf, s = p.CFrame, p.Size
+		local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
+		local e = Vector3.new(
+			math.abs(r.X * s.X) + math.abs(u.X * s.Y) + math.abs(l.X * s.Z),
+			math.abs(r.Y * s.X) + math.abs(u.Y * s.Y) + math.abs(l.Y * s.Z),
+			math.abs(r.Z * s.X) + math.abs(u.Z * s.Y) + math.abs(l.Z * s.Z)
+		) / 2
+		return p.Position - e, p.Position + e
+	end
+
+	local function net(m, stad, anc, ap)
+		local lo, hi
+		for _, p in ipairs(ws:GetPartBoundsInBox(CFrame.new(ap), Vector3.one * 50, op)) do
+			if p == anc or not p.CanCollide or p.Name == "TPS" or (p.Position - ap).Magnitude > 25 then continue end
+			if not (p:IsDescendantOf(m) or stad and p:IsDescendantOf(stad)) then continue end
+			local l, h = aabb(p)
+			local e = h - l
+			if e.X > 60 or e.Y > 60 or e.Z > 60 then continue end
+			lo, hi = lo and lo:Min(l) or l, hi and hi:Max(h) or h
+		end
+		return lo, hi
+	end
+
+	local function mouth(label, lo, hi, mid, skip)
+		local c = (lo + hi) / 2
+		local n, line, hw
+		if math.abs(mid.X - c.X) > math.abs(mid.Z - c.Z) then
+			local s = c.X > mid.X and 1 or -1
+			n, line, hw = Vector3.new(s, 0, 0), Vector3.new(s > 0 and lo.X or hi.X, lo.Y, c.Z), (hi.Z - lo.Z) / 2
+		else
+			local s = c.Z > mid.Z and 1 or -1
+			n, line, hw = Vector3.new(0, 0, s), Vector3.new(c.X, lo.Y, s > 0 and lo.Z or hi.Z), (hi.X - lo.X) / 2
+		end
+		rp.FilterDescendantsInstances = skip
+		local hit = ws:Raycast(line - n * 4 + Vector3.new(0, 12, 0), Vector3.new(0, -30, 0), rp)
+		local flr = hit and hit.Position.Y or lo.Y
+
+		local linePart = Instance.new("Part")
+		linePart.Name = rnd()
+		linePart.Anchored = true
+		linePart.CanCollide = false
+		linePart.CanTouch = false
+		linePart.CanQuery = false
+		linePart.CastShadow = false
+		linePart.Material = Enum.Material.Neon
+		linePart.Color = Color3.fromRGB(255, 215, 0)
+		linePart.Transparency = 0.15
+		linePart.Size = Vector3.new(0.28, 0.14, math.max(1, hw * 2))
+		linePart.CFrame = CFrame.lookAt(Vector3.new(line.X, flr + 0.08, line.Z), Vector3.new(line.X, flr + 0.08, line.Z) + n) * CFrame.Angles(0, math.pi / 2, 0)
+		linePart.Parent = cfg.showYellowLines and ws.CurrentCamera or nil
+		visuals[#visuals + 1] = linePart
+
+		local planePart = Instance.new("Part")
+		planePart.Name = rnd()
+		planePart.Anchored = true
+		planePart.CanCollide = false
+		planePart.CanTouch = false
+		planePart.CanQuery = false
+		planePart.CastShadow = false
+		planePart.Material = Enum.Material.ForceField
+		planePart.Color = Color3.fromRGB(255, 215, 0)
+		planePart.Transparency = 0.86
+		local gh = math.max(4, hi.Y - flr)
+		planePart.Size = Vector3.new(0.08, gh, math.max(1, hw * 2))
+		planePart.CFrame = CFrame.lookAt(Vector3.new(line.X, flr + gh / 2, line.Z), Vector3.new(line.X, flr + gh / 2, line.Z) + n) * CFrame.Angles(0, math.pi / 2, 0)
+		planePart.Parent = cfg.showYellowLines and ws.CurrentCamera or nil
+		visuals[#visuals + 1] = planePart
+
+		return {
+			label = label,
+			c = line,
+			n = n,
+			r = n:Cross(up),
+			hw = hw,
+			top = hi.Y,
+			floor = flr,
+			depth = math.max(6, math.abs((hi - lo):Dot(n))),
+			linePart = linePart,
+			planePart = planePart,
+			flashUntil = 0,
+		}
+	end
+local function cmap()
+		local v = rep:FindFirstChild("WorkspaceStadiumMap")
+		if v and v:IsA("ValueBase") and tostring(v.Value) ~= "" then
+			local named = ws:FindFirstChild("WorkspaceStadiumMap" .. tostring(v.Value))
+			if named then return named end
+		end
+		return ws:FindFirstChild("WorkspaceStadiumMap")
+	end
+
+	local function piv(o)
+		return o:IsA("Model") and o:GetPivot().Position or o.Position
+	end
+
+	local function build()
+		clearVisuals()
+		local m = cmap()
+		map, list, done = m, nil, false
+		if not m then return end
+		local a, b = m:FindFirstChild("Goal1"), m:FindFirstChild("Goal2")
+		if not (a and b) then a, b = m:FindFirstChild("Team1"), m:FindFirstChild("Team2") end
+		if not (a and b) then return end
+		local skip = { ws.CurrentCamera, ws:FindFirstChild("WorkspaceCharacters") }
+		op.FilterDescendantsInstances = skip
+		local stad = ws:FindFirstChild("WorkspaceStadiumFolder")
+		local pa, pb = piv(a), piv(b)
+		local alo, ahi = net(m, stad, a, pa)
+		local blo, bhi = net(m, stad, b, pb)
+		if not (alo and blo) then return end
+		local mid = (pa + pb) / 2
+		list = {
+			mouth("Home", alo, ahi, mid, skip),
+			mouth("Away", blo, bhi, mid, skip),
+		}
+		done = true
+	end
+
+	function gl.syncVisuals()
+		if not list then return end
+		local now = os.clock()
+		for _, g in ipairs(list) do
+			local isGoalFlash = now < g.flashUntil
+			local col = isGoalFlash and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(255, 215, 0)
+			local parentTarget = cfg.showYellowLines and ws.CurrentCamera or nil
+			if g.linePart then
+				g.linePart.Color = col
+				if g.linePart.Parent ~= parentTarget then g.linePart.Parent = parentTarget end
+			end
+			if g.planePart then
+				g.planePart.Color = col
+				if g.planePart.Parent ~= parentTarget then g.planePart.Parent = parentTarget end
+			end
+		end
+	end
+
+	function gl.flashGoal(g)
+		if not g then return end
+		g.flashUntil = os.clock() + 3.0
+		gl.syncVisuals()
+	end
+
+	function gl.check(b)
+		local now = os.clock()
+		if now - at > 1.5 then
+			at = now
+			if not done or cmap() ~= map then build() end
+		end
+		gl.syncVisuals()
+		if not (list and b and cfg.goalLine) then return nil end
+
+		local pos = b.Position
+		local radius = (b.Size.X * 0.5)
+
+		for _, g in ipairs(list) do
+			local rel = pos - Vector3.new(g.c.X, pos.Y, g.c.Z)
+			local intoGoal = rel:Dot(g.n)
+			local sideOffset = math.abs(rel:Dot(g.r))
+
+			if sideOffset <= (g.hw - 0.15)
+				and pos.Y >= (g.floor - 0.5)
+				and pos.Y <= (g.top - radius * 0.4)
+				and intoGoal >= radius
+				and intoGoal <= (g.depth + 3.0)
+			then
+				return g
+			end
+		end
+		return nil
+	end
+
+	function gl.destroy()
+		clearVisuals()
+		list = nil
+	end
+end
+
+-- ==========================================
+-- PLACAR BONITO, ARRASTÁVEL, TRAVÁVEL E SINCRONIZADO
+-- ==========================================
+local scoreboard = {}
+do
+	local sg, card, homeLbl, scoreLbl, awayLbl, lockBadge
+	local homeScore, awayScore = 0, 0
+	local dragging = false
+	local dragStart, startPos = nil, nil
+	local lastGameSnapshot = nil
+	local lastSyncCheck = 0
+
+	local function refreshText()
+		if not card then return end
+		homeLbl.Text = string.upper(tostring(cfg.homeTeamName))
+		awayLbl.Text = string.upper(tostring(cfg.awayTeamName))
+		scoreLbl.Text = tostring(homeScore) .. " - " .. tostring(awayScore)
+		if lockBadge then
+			lockBadge.Text = cfg.lockScoreboard and "TRAVADO" or "LIVRE"
+			lockBadge.TextColor3 = cfg.lockScoreboard and Color3.fromRGB(250, 204, 21) or Color3.fromRGB(148, 163, 184)
+		end
+		card.Visible = cfg.showScoreboard
+	end
+
+	local function ensureGui()
+		if sg and sg.Parent then return end
+		sg = Instance.new("ScreenGui")
+		sg.Name = rnd()
+		sg.ResetOnSpawn = false
+		sg.IgnoreGuiInset = true
+		sg.DisplayOrder = 45
+		sg.Parent = (gethui and gethui()) or lp:FindFirstChildOfClass("PlayerGui")
+
+		card = Instance.new("Frame")
+		card.Name = "ScoreCard"
+		card.Size = UDim2.fromOffset(296, 52)
+		card.Position = UDim2.new(0.5, -148, 0.025, 0)
+		card.BackgroundColor3 = Color3.fromRGB(12, 16, 22)
+		card.BackgroundTransparency = 0.08
+		card.BorderSizePixel = 0
+		card.Visible = cfg.showScoreboard
+		card.Parent = sg
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 12)
+		corner.Parent = card
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = Color3.fromRGB(51, 65, 85)
+		stroke.Thickness = 1.5
+		stroke.Parent = card
+
+		local accent = Instance.new("Frame")
+		accent.Size = UDim2.new(1, -24, 0, 2)
+		accent.Position = UDim2.fromOffset(12, 3)
+		accent.BackgroundColor3 = Color3.fromRGB(34, 197, 94)
+		accent.BorderSizePixel = 0
+		accent.Parent = card
+
+		homeLbl = Instance.new("TextLabel")
+		homeLbl.Size = UDim2.new(0.36, -6, 0, 28)
+		homeLbl.Position = UDim2.fromOffset(10, 10)
+		homeLbl.BackgroundTransparency = 1
+		homeLbl.Font = Enum.Font.GothamBold
+		homeLbl.TextSize = 13
+		homeLbl.TextColor3 = Color3.fromRGB(241, 245, 249)
+		homeLbl.TextXAlignment = Enum.TextXAlignment.Right
+		homeLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		homeLbl.Parent = card
+
+		scoreLbl = Instance.new("TextLabel")
+		scoreLbl.Size = UDim2.fromOffset(74, 28)
+		scoreLbl.AnchorPoint = Vector2.new(0.5, 0)
+		scoreLbl.Position = UDim2.new(0.5, 0, 0, 10)
+		scoreLbl.BackgroundColor3 = Color3.fromRGB(24, 32, 44)
+		scoreLbl.BorderSizePixel = 0
+		scoreLbl.Font = Enum.Font.GothamBlack
+		scoreLbl.TextSize = 15
+		scoreLbl.TextColor3 = Color3.fromRGB(74, 222, 128)
+		scoreLbl.Parent = card
+
+		local sCorner = Instance.new("UICorner")
+		sCorner.CornerRadius = UDim.new(0, 8)
+		sCorner.Parent = scoreLbl
+
+		awayLbl = Instance.new("TextLabel")
+		awayLbl.Size = UDim2.new(0.36, -6, 0, 28)
+		awayLbl.Position = UDim2.new(0.64, 4, 0, 10)
+		awayLbl.BackgroundTransparency = 1
+		awayLbl.Font = Enum.Font.GothamBold
+		awayLbl.TextSize = 13
+		awayLbl.TextColor3 = Color3.fromRGB(241, 245, 249)
+		awayLbl.TextXAlignment = Enum.TextXAlignment.Left
+		awayLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		awayLbl.Parent = card
+
+		lockBadge = Instance.new("TextLabel")
+		lockBadge.Size = UDim2.new(1, 0, 0, 12)
+		lockBadge.Position = UDim2.new(0, 0, 1, -13)
+		lockBadge.BackgroundTransparency = 1
+		lockBadge.Font = Enum.Font.GothamBold
+		lockBadge.TextSize = 9
+		lockBadge.TextXAlignment = Enum.TextXAlignment.Center
+		lockBadge.Parent = card
+
+		card.InputBegan:Connect(function(input)
+			if cfg.lockScoreboard then return end
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = card.Position
+			end
+		end)
+
+		card.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end)
+
+		cons[#cons + 1] = uis.InputChanged:Connect(function(input)
+			if not dragging or cfg.lockScoreboard then return end
+			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+				local delta = input.Position - dragStart
+				card.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end)
+
+		refreshText()
+	end
+local function readGameScore()
+		local pg = lp:FindFirstChildOfClass("PlayerGui")
+		local bestH, bestA = nil, nil
+
+		-- Procura valores numéricos/texto em ReplicatedStorage ou Workspace ligados a score/goals/home/away
+		for _, root in ipairs({ rep, ws }) do
+			for _, obj in ipairs(root:GetDescendants()) do
+				local n = string.lower(obj.Name)
+				if obj:IsA("IntValue") or obj:IsA("NumberValue") then
+					if string.find(n, "home", 1, true) and (string.find(n, "score", 1, true) or string.find(n, "goal", 1, true)) then
+						bestH = tonumber(obj.Value)
+					elseif (string.find(n, "away", 1, true) or string.find(n, "visit", 1, true)) and (string.find(n, "score", 1, true) or string.find(n, "goal", 1, true)) then
+						bestA = tonumber(obj.Value)
+					end
+				elseif obj:IsA("StringValue") then
+					local h, a = string.match(tostring(obj.Value), "^%s*(%d+)%s*[-xX:]%s*(%d+)%s*$")
+					if h and a then
+						bestH, bestA = tonumber(h), tonumber(a)
+					end
+				end
+			end
+		end
+
+		-- Fallback: procura GUI de placar no PlayerGui ignorando a própria interface do VAR
+		if (bestH == nil or bestA == nil) and pg then
+			for _, gui in ipairs(pg:GetDescendants()) do
+				if gui:IsDescendantOf(sg or game) then continue end
+				if gui:IsA("TextLabel") then
+					local txt = tostring(gui.Text)
+					local h, a = string.match(txt, "^%s*(%d+)%s*[-xX:]%s*(%d+)%s*$")
+					if h and a then
+						local parentName = string.lower(gui.Parent and gui.Parent.Name or "")
+						local selfName = string.lower(gui.Name)
+						if string.find(parentName, "score", 1, true) or string.find(parentName, "board", 1, true) or string.find(parentName, "match", 1, true)
+							or string.find(selfName, "score", 1, true) or string.find(selfName, "goal", 1, true) then
+							bestH, bestA = tonumber(h), tonumber(a)
+							break
+						end
+					end
+				end
+			end
+		end
+
+		if bestH and bestA then
+			return math.max(0, math.floor(bestH)), math.max(0, math.floor(bestA))
+		end
+		return nil, nil
+	end
+
+	function scoreboard.init()
+		ensureGui()
+		refreshText()
+	end
+
+	function scoreboard.sync()
+		ensureGui()
+		refreshText()
+	end
+
+	function scoreboard.addGoal(side)
+		ensureGui()
+		if side == "Home" then
+			homeScore += 1
+		else
+			awayScore += 1
+		end
+		lastGameSnapshot = tostring(homeScore) .. ":" .. tostring(awayScore)
+		refreshText()
+	end
+
+	function scoreboard.setScores(h, a)
+		ensureGui()
+		homeScore = math.max(0, math.floor(tonumber(h) or 0))
+		awayScore = math.max(0, math.floor(tonumber(a) or 0))
+		lastGameSnapshot = tostring(homeScore) .. ":" .. tostring(awayScore)
+		refreshText()
+	end
+
+	function scoreboard.step(now)
+		if not cfg.syncGameScore then return end
+		if now - lastSyncCheck < 0.35 then return end
+		lastSyncCheck = now
+
+		local gh, ga = readGameScore()
+		if gh ~= nil and ga ~= nil then
+			local snap = tostring(gh) .. ":" .. tostring(ga)
+			if snap ~= lastGameSnapshot then
+				lastGameSnapshot = snap
+				homeScore, awayScore = gh, ga
+				refreshText()
+			end
+		end
+	end
+
+	function scoreboard.destroy()
+		dragging = false
+		if sg then sg:Destroy() end
+		sg, card = nil, nil
+	end
+end
+
+-- ==========================================
+-- COMEMORAÇÃO DE GOL EM TELA INTEIRA COM ANIMAÇÃO
+-- ==========================================
+local celebration = {}
+do
+	local sg, overlay, box, topStripe, botStripe, hypeLbl, teamLbl, scorerLbl, closeBtn
+	local animRunning = false
+
+	local function ensureGui()
+		if sg and sg.Parent then return end
+		sg = Instance.new("ScreenGui")
+		sg.Name = rnd()
+		sg.ResetOnSpawn = false
+		sg.IgnoreGuiInset = true
+		sg.DisplayOrder = 100
+		sg.Parent = (gethui and gethui()) or lp:FindFirstChildOfClass("PlayerGui")
+
+		overlay = Instance.new("Frame")
+		overlay.Size = UDim2.fromScale(1, 1)
+		overlay.Position = UDim2.fromScale(0, 0)
+		overlay.BackgroundColor3 = Color3.fromRGB(6, 12, 10)
+		overlay.BackgroundTransparency = 0.2
+		overlay.BorderSizePixel = 0
+		overlay.Visible = false
+		overlay.Parent = sg
+
+		topStripe = Instance.new("Frame")
+		topStripe.Size = UDim2.new(1, 0, 0, 10)
+		topStripe.Position = UDim2.new(-1, 0, 0.14, 0)
+		topStripe.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+		topStripe.BorderSizePixel = 0
+		topStripe.Parent = overlay
+
+		botStripe = Instance.new("Frame")
+		botStripe.Size = UDim2.new(1, 0, 0, 10)
+		botStripe.Position = UDim2.new(1, 0, 0.84, 0)
+		botStripe.BackgroundColor3 = Color3.fromRGB(250, 204, 21)
+		botStripe.BorderSizePixel = 0
+		botStripe.Parent = overlay
+
+		box = Instance.new("Frame")
+		box.AnchorPoint = Vector2.new(0.5, 0.5)
+		box.Size = UDim2.fromOffset(450, 230)
+		box.Position = UDim2.fromScale(0.5, 0.5)
+		box.BackgroundColor3 = Color3.fromRGB(15, 23, 30)
+		box.BorderSizePixel = 0
+		box.Parent = overlay
+
+		local boxCorner = Instance.new("UICorner")
+		boxCorner.CornerRadius = UDim.new(0, 18)
+		boxCorner.Parent = box
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = Color3.fromRGB(34, 197, 94)
+		stroke.Thickness = 2.5
+		stroke.Parent = box
+
+		hypeLbl = Instance.new("TextLabel")
+		hypeLbl.Size = UDim2.new(1, -24, 0, 60)
+		hypeLbl.Position = UDim2.fromOffset(12, 12)
+		hypeLbl.BackgroundTransparency = 1
+		hypeLbl.Font = Enum.Font.GothamBlack
+		hypeLbl.TextScaled = true
+		hypeLbl.TextColor3 = Color3.fromRGB(74, 222, 128)
+		hypeLbl.Text = "GOOOOL!"
+		hypeLbl.Parent = box
+
+		teamLbl = Instance.new("TextLabel")
+		teamLbl.Size = UDim2.new(1, -28, 0, 34)
+		teamLbl.Position = UDim2.fromOffset(14, 78)
+		teamLbl.BackgroundTransparency = 1
+		teamLbl.Font = Enum.Font.GothamBold
+		teamLbl.TextSize = 22
+		teamLbl.TextColor3 = Color3.fromRGB(250, 204, 21)
+		teamLbl.TextXAlignment = Enum.TextXAlignment.Center
+		teamLbl.Text = "Time: -"
+		teamLbl.Parent = box
+
+		scorerLbl = Instance.new("TextLabel")
+		scorerLbl.Size = UDim2.new(1, -28, 0, 34)
+		scorerLbl.Position = UDim2.fromOffset(14, 114)
+		scorerLbl.BackgroundTransparency = 1
+		scorerLbl.Font = Enum.Font.GothamBold
+		scorerLbl.TextSize = 20
+		scorerLbl.TextColor3 = Color3.fromRGB(248, 250, 252)
+		scorerLbl.TextXAlignment = Enum.TextXAlignment.Center
+		scorerLbl.Text = "Gol de: -"
+		scorerLbl.Parent = box
+
+		closeBtn = Instance.new("TextButton")
+		closeBtn.Size = UDim2.new(1, -36, 0, 40)
+		closeBtn.Position = UDim2.fromOffset(18, 166)
+		closeBtn.BackgroundColor3 = Color3.fromRGB(34, 197, 94)
+		closeBtn.BorderSizePixel = 0
+		closeBtn.Font = Enum.Font.GothamBold
+		closeBtn.TextSize = 14
+		closeBtn.TextColor3 = Color3.fromRGB(5, 46, 22)
+		closeBtn.Text = "Tirar Aviso"
+		closeBtn.Parent = box
+
+		local btnCorner = Instance.new("UICorner")
+		btnCorner.CornerRadius = UDim.new(0, 10)
+		btnCorner.Parent = closeBtn
+
+		closeBtn.MouseButton1Click:Connect(function()
+			animRunning = false
+			overlay.Visible = false
+		end)
+	end
+
+	local function resolveTeam(goalSide, plr)
+		if plr and plr.Team then
+			local tName = string.lower(plr.Team.Name)
+			if string.find(tName, "home", 1, true) then
+				return cfg.homeTeamName
+			elseif string.find(tName, "away", 1, true) or string.find(tName, "visit", 1, true) then
+				return cfg.awayTeamName
+			elseif plr.Team.Name ~= "" then
+				return plr.Team.Name
+			end
+		end
+		if goalSide == "Home" then
+			return cfg.homeTeamName
+		end
+		return cfg.awayTeamName
+	end
+
+	function celebration.show(goalSide, b)
+		ensureGui()
+		local nick, plr = lastTouchName(b)
+		local teamText = resolveTeam(goalSide, plr)
+		local scorerText = nick or "Desconhecido"
+
+		hypeLbl.Text = "GOOOOL!"
+		teamLbl.Text = "Time: " .. tostring(teamText)
+		scorerLbl.Text = "Gol de: " .. tostring(scorerText)
+
+		topStripe.Position = UDim2.new(-1, 0, 0.14, 0)
+		botStripe.Position = UDim2.new(1, 0, 0.84, 0)
+		box.Size = UDim2.fromOffset(320, 160)
+		overlay.Visible = true
+		animRunning = true
+
+		pcall(function()
+			ts:Create(topStripe, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				Position = UDim2.new(0, 0, 0.14, 0),
+			}):Play()
+			ts:Create(botStripe, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				Position = UDim2.new(0, 0, 0.84, 0),
+			}):Play()
+			ts:Create(box, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+				Size = UDim2.fromOffset(450, 230),
+			}):Play()
+		end)
+
+		task.spawn(function()
+			while animRunning and overlay and overlay.Visible do
+				pcall(function()
+					ts:Create(hypeLbl, TweenInfo.new(0.25, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+						TextColor3 = Color3.fromRGB(250, 204, 21),
+					}):Play()
+				end)
+				task.wait(0.28)
+				if not (animRunning and overlay and overlay.Visible) then break end
+				pcall(function()
+					ts:Create(hypeLbl, TweenInfo.new(0.25, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+						TextColor3 = Color3.fromRGB(74, 222, 128),
+					}):Play()
+				end)
+				task.wait(0.28)
+			end
+		end)
+	end
+
+	function celebration.hide()
+		animRunning = false
+		if overlay then overlay.Visible = false end
+	end
+
+	function celebration.destroy()
+		animRunning = false
+		if sg then sg:Destroy() end
+		sg, overlay = nil, nil
+	end
+end
+
+scoreboard.init()
+
+local lastGoalTrigger = 0
+local lastGoalBall = nil
+
+do
+	local hb = rs.Heartbeat:Connect(function()
+		xpcall(function()
+			local now = os.clock()
+			scoreboard.step(now)
+
+			local b = near()
+			local hitGoal = gl.check(b)
+			if hitGoal then
+				if b ~= lastGoalBall or (now - lastGoalTrigger) > 4.0 then
+					lastGoalBall = b
+					lastGoalTrigger = now
+					gl.flashGoal(hitGoal)
+					if not cfg.syncGameScore then
+						scoreboard.addGoal(hitGoal.label)
+					end
+					celebration.show(hitGoal.label, b)
+				end
+			end
+		end, oops)
+	end)
+	cons[#cons + 1] = hb
+end
+
+do
+	local function bind(c)
+		c = c or lp.Character
+		if not c then return end
+		chr = c
+		hum = c:WaitForChild("Humanoid", 5)
+		hrp = c:WaitForChild("HumanoidRootPart", 5)
+	end
+	if lp.Character then task.spawn(bind, lp.Character) end
+	cons[#cons + 1] = lp.CharacterAdded:Connect(bind)
+end
+
+local wui, win
+do
+	local vp = ws.CurrentCamera.ViewportSize
+	local sz = UDim2.fromOffset(math.min(560, vp.X * 0.9), math.min(430, vp.Y * 0.85))
+	wui = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+	win = wui:CreateWindow({
+		Title = "TCS VAR",
+		Icon = ico,
+		Folder = "tcs_var",
+		Size = sz,
+		Theme = "Dark",
+		ToggleKey = Enum.KeyCode.K,
+	})
+end
+
+do
+	local sec = win:Section({ Title = "VAR", Opened = true })
+	local tabGoal = sec:Tab({ Title = "Linha & Gol", Icon = "lucide:shield-check" })
+
+	tabGoal:Toggle({
+		Title = "Detectar Linha de Gol (Home & Away)",
+		Flag = "var_goal_on",
+		Value = cfg.goalLine,
+		Callback = function(v)
+			cfg.goalLine = v
+		end,
+	})
+
+	tabGoal:Toggle({
+		Title = "Marcar Linhas Amarelas no Campo",
+		Flag = "var_yellow_lines",
+		Value = cfg.showYellowLines,
+		Callback = function(v)
+			cfg.showYellowLines = v
+			gl.syncVisuals()
+		end,
+	})
+
+	tabGoal:Input({
+		Title = "Nome do Time Home",
+		Value = cfg.homeTeamName,
+		Placeholder = "Ex: Corin",
+		Callback = function(v)
+			if type(v) == "string" and string.gsub(v, "%s+", "") ~= "" then
+				cfg.homeTeamName = v
+				scoreboard.sync()
+			end
+		end,
+	})
+
+	tabGoal:Input({
+		Title = "Nome do Time Away",
+		Value = cfg.awayTeamName,
+		Placeholder = "Ex: Palmeiras",
+		Callback = function(v)
+			if type(v) == "string" and string.gsub(v, "%s+", "") ~= "" then
+				cfg.awayTeamName = v
+				scoreboard.sync()
+			end
+		end,
+	})
+
+	tabGoal:Button({
+		Title = "Tirar Aviso de Gol da Tela",
+		Callback = function()
+			celebration.hide()
+		end,
+	})
+
+	local tabScore = sec:Tab({ Title = "Placar", Icon = "lucide:tv" })
+
+	tabScore:Toggle({
+		Title = "Mostrar Placar na Tela",
+		Flag = "var_score_show",
+		Value = cfg.showScoreboard,
+		Callback = function(v)
+			cfg.showScoreboard = v
+			scoreboard.sync()
+		end,
+	})
+
+	tabScore:Toggle({
+		Title = "Travar Placar (não mover)",
+		Flag = "var_score_lock",
+		Value = cfg.lockScoreboard,
+		Callback = function(v)
+			cfg.lockScoreboard = v
+			scoreboard.sync()
+		end,
+	})
+
+	tabScore:Toggle({
+		Title = "Sincronizar com Placar do Jogo",
+		Flag = "var_score_sync",
+		Value = cfg.syncGameScore,
+		Callback = function(v)
+			cfg.syncGameScore = v
+		end,
+	})
+
+	tabScore:Button({
+		Title = "Resetar Placar Manual (0 - 0)",
+		Callback = function()
+			scoreboard.setScores(0, 0)
+		end,
+	})
+end
+
+_G.veavarstop = function()
+	_G.veavarstop = nil
+	gl.destroy()
+	celebration.destroy()
+	scoreboard.destroy()
+	for _, c in ipairs(cons) do
+		c:Disconnect()
+	end
+	table.clear(cons)
+	if win then win:Destroy() end
+end
